@@ -27,6 +27,9 @@ internal expect fun platformConsoleSink(spec: ConsoleSpec): Sink
 /** Wraps [sink] so writes go through a bounded queue and a worker thread. */
 internal expect fun platformAsync(sink: Sink, capacity: Int): Sink
 
+/** Blocks the calling thread for [millis], for the pause between an attempt's retries. */
+internal expect fun pauseMillis(millis: Long)
+
 /** Runs [action] every [intervalMillis] on a background thread. Returns a function that stops it. */
 internal expect fun startTicker(intervalMillis: Long, action: () -> Unit): () -> Unit
 

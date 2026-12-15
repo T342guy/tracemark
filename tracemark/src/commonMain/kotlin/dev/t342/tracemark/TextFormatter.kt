@@ -15,11 +15,12 @@ object TextFormatter {
         val parts = ArrayList<String>(6)
         time(r, o.time, compact = false)?.let { parts += p.dim(it) }
         if (o.showLevel) parts += p.style(r.level.label.padStart(5), Ansi.level(r.level))
+        badge(r, p)?.let { parts += it }
         thread(r, o)?.let { parts += p.dim(it) }
         if (o.showSpans && r.spans.isNotEmpty()) parts += r.spans.joinToString(p.dim(":")) { span(it, p) }
         nickname(r, o, p)?.let { parts += it }
         if (o.showLocation && r.location != null) parts += p.dim(r.location + ":")
-        parts += messageAndFields(r.message, r.fields, p)
+        parts += messageAndFields(r.message, shownFields(r), p)
         return parts.joinToString(" ") + stackTrace(r, p)
     }
 
@@ -27,10 +28,11 @@ object TextFormatter {
         val parts = ArrayList<String>(6)
         time(r, o.time, compact = true)?.let { parts += p.dim(it) }
         if (o.showLevel) parts += p.style(r.level.letter.toString(), Ansi.level(r.level))
+        badge(r, p)?.let { parts += it }
         thread(r, o)?.let { parts += p.dim(it) }
         if (o.showSpans && r.spans.isNotEmpty()) parts += r.spans.joinToString(p.dim(":")) { p.bold(it.name) }
         nickname(r, o, p)?.let { parts += it }
-        parts += messageAndFields(r.message, r.fields, p)
+        parts += messageAndFields(r.message, shownFields(r), p)
         return parts.joinToString(" ") + stackTrace(r, p)
     }
 
@@ -38,10 +40,11 @@ object TextFormatter {
         val head = ArrayList<String>(4)
         time(r, o.time, compact = false)?.let { head += p.dim(it) }
         if (o.showLevel) head += p.style(r.level.label.padStart(5), Ansi.level(r.level))
+        badge(r, p)?.let { head += it }
         nickname(r, o, p)?.let { head += it }
         head += p.style(r.message, Ansi.level(r.level).takeIf { r.level >= Level.Warn } ?: "")
         val out = StringBuilder(head.joinToString(" "))
-        for ((key, value) in r.fields) out.append("\n    ").append(p.style(key, Ansi.ITALIC)).append(": ").append(value(value))
+        for ((key, value) in shownFields(r)) out.append("\n    ").append(p.style(key, Ansi.ITALIC)).append(": ").append(value(value))
         val where = listOfNotNull(
             r.location?.takeIf { o.showLocation }?.let { "at $it" },
             if (o.showThreads || o.showThreadIds) "on " + (thread(r, o) ?: "") else null,
@@ -58,6 +61,16 @@ object TextFormatter {
         out.append(stackTrace(r, p))
         return out.append('\n').toString()
     }
+
+    /** `[RECOVERED]` without colors; with them, a colored block with no brackets. */
+    private fun badge(r: Record, p: Paint): String? {
+        val outcome = r.fields.firstNotNullOfOrNull { it.second as? Outcome } ?: return null
+        return if (p.on) p.style(" ${outcome.label} ", Ansi.outcome(outcome)) else "[${outcome.label}]"
+    }
+
+    /** The fields printed as `key=value`: an outcome is already shown as the badge. */
+    private fun shownFields(r: Record): List<Field> =
+        if (r.fields.none { it.second is Outcome }) r.fields else r.fields.filter { it.second !is Outcome }
 
     private fun time(r: Record, time: Time, compact: Boolean): String? = when (time) {
         Time.Local -> if (compact) TimeText.clock(r.epochMillis, utc = false) else TimeText.local(r.epochMillis)

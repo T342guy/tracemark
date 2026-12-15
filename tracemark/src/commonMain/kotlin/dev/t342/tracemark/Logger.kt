@@ -22,6 +22,7 @@ class Logger @PublishedApi internal constructor(
     private val source: String,
     private val derived: Boolean,
     private val shortNickname: String?,
+    private val bound: List<Field> = emptyList(),
 ) {
     private class Resolved(val version: Int, val name: String, val nickname: String, val gate: Level, val sinkLevels: Array<Level>)
 
@@ -43,6 +44,12 @@ class Logger @PublishedApi internal constructor(
         val gate = levels.minOrNull() ?: Level.Off
         return Resolved(rt.version, name, nickname, gate, levels).also { resolved = it }
     }
+
+    /**
+     * A logger with the same name that adds [fields] to every record it makes, after the record's
+     * own fields: `val log = baseLog.withFields("user" to id)`. Cheap; make one per request or session.
+     */
+    fun withFields(vararg fields: Field): Logger = Logger(source, derived, shortNickname, bound + fields)
 
     /** True if a record at [level] would reach at least one sink. */
     fun isEnabled(level: Level): Boolean {
@@ -93,13 +100,17 @@ class Logger @PublishedApi internal constructor(
     }
 
     /** Starts a span and makes it current. Close it, ideally with `use { }`. */
-    fun startSpan(name: String, vararg fields: Field, level: Level = Level.Info): Span {
+    fun startSpan(name: String, vararg fields: Field, level: Level = Level.Info): Span = openSpan(name, fields.asList(), level, null)
+
+    /** An attempt is on when any level it may report at is on: its outcome must not be lost. */
+    internal fun openSpan(name: String, fields: List<Field>, level: Level, attempt: AttemptLevels?): Span {
         val parent = Span.current()
-        val enabled = isEnabled(level) || Tracemark.runtime.spanRuleCouldEnable(name)
-        val span = Span(name, level, this, fields.asList(), parent, enabled)
+        val on = isEnabled(level) || attempt != null && (isEnabled(attempt.recovered.level) || isEnabled(attempt.failed.level))
+        val enabled = on || Tracemark.runtime.spanRuleCouldEnable(name)
+        val span = Span(name, level, this, fields, parent, enabled, attempt)
         if (enabled) {
             span.enter()
-            if (Tracemark.runtime.spanEvents == SpanEvents.All) emit(level, "new", emptyList(), null, span)
+            if (Tracemark.runtime.spanEvents == SpanEvents.All && isEnabled(level)) emit(level, "new", emptyList(), null, span)
         }
         return span
     }
@@ -117,7 +128,7 @@ class Logger @PublishedApi internal constructor(
             name = r.name,
             nickname = r.nickname,
             message = message,
-            fields = fields,
+            fields = if (bound.isEmpty()) fields else fields + bound,
             spans = spans,
             thread = currentThreadName(),
             threadId = currentThreadId(),

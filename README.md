@@ -1,6 +1,6 @@
 # Tracemark
 
-Logging for Kotlin Multiplatform that looks like Rust's [`tracing`](https://docs.rs/tracing): colored lines with a timestamp, level, spans, a nickname and `key=value` fields. It also has spans that time your work, filter rules, metrics, log files, dumps and an OTLP exporter with a small log server. It has no dependencies beyond the Kotlin standard library.
+Logging for Kotlin Multiplatform that looks like Rust's [`tracing`](https://docs.rs/tracing): colored lines with a timestamp, level, spans, a nickname and `key=value` fields. It also has spans that time your work, filter rules, metrics, log files, dumps and an OTLP exporter with a small log server. The core library has no dependencies beyond the Kotlin standard library.
 
 ```
 2026-12-14 17:54:47.106  INFO connect{port=4318} net.Session:    handshake done partner=desktop
@@ -15,7 +15,8 @@ Logging for Kotlin Multiplatform that looks like Rust's [`tracing`](https://docs
 In a terminal, each part has its own color:
 - the timestamp is dim;
 - the level is colored: TRACE magenta, DEBUG blue, INFO green, WARN yellow, ERROR bold red;
-- span names are bold, the nickname is cyan, and field names are italic.
+- span names are bold, the nickname is cyan, and field names are italic;
+- an [attempt](#attempts-recover-or-fail)'s outcome is a badge: black on yellow for ` RECOVERED `, white on red for ` FAILED `.
 
 To see it yourself, run `FORCE_COLOR=1 ./gradlew :samples:demo:run`.
 
@@ -23,6 +24,7 @@ To see it yourself, run `FORCE_COLOR=1 ./gradlew :samples:demo:run`.
 |---|---|---|
 | `tracemark` | `dev.t342.tracemark:tracemark` | The library. JVM and Android. |
 | `tracemark-otlp` | `dev.t342.tracemark:tracemark-otlp` | Sends logs, spans and metrics over HTTP (OTLP JSON). **Contains networking code**, so it is separate. |
+| `tracemark-coroutines` | `dev.t342.tracemark:tracemark-coroutines` | Spans that follow coroutines across threads. The only module that depends on kotlinx.coroutines. |
 | `tracemark-server` | `dev.t342.tracemark:tracemark-server` | A local collector that shows what apps send, in color. |
 | `samples/demo` | none | A runnable tour of every feature. |
 
@@ -43,7 +45,7 @@ dependencyResolutionManagement {
 dependencies { implementation("com.github.T342guy.tracemark:tracemark:0.1.0") }
 ```
 
-The same dependency works in a JVM module, an Android module and a Kotlin Multiplatform `commonMain`: Gradle picks the right variant. Other artifacts are `tracemark-otlp` and `tracemark-server`. The version is the git tag. JitPack builds a tag the first time someone asks for it, so the first download can take a few minutes. Built locally (`publishToMavenLocal`), the group is `dev.t342.tracemark`.
+The same dependency works in a JVM module, an Android module and a Kotlin Multiplatform `commonMain`: Gradle picks the right variant. Other artifacts are `tracemark-otlp`, `tracemark-coroutines` and `tracemark-server`. The version is the git tag. JitPack builds a tag the first time someone asks for it, so the first download can take a few minutes. Built locally (`publishToMavenLocal`), the group is `dev.t342.tracemark`.
 
 ```kotlin
 import dev.t342.tracemark.*
@@ -209,11 +211,71 @@ Metrics.histogram("verify.time").time { verify() } // milliseconds, bucketed
 Metrics.snapshot()
 ```
 
-To check logs in a unit test, `captureLogs` returns the records made on the calling thread, whatever the installed filters say:
+To check logs in a unit test, `captureLogs` returns the records made on the calling thread, whatever the installed filters say. `assertLogged` and `assertNotLogged` check them, and list what was logged when they fail:
 
 ```kotlin
 val records = captureLogs { verifier.check(bundle) }
-assertEquals("verified bundle", records.single().message)
+records.assertLogged(Level.Warn, "signature", "id" to 4)  // level, message part, fields; all optional
+records.assertNotLogged(Level.Error)
+```
+
+### Attempts: recover or fail
+
+Code that tries something and then either falls back or gives up can say so with `attempt`. It is a span whose close line reports how the work ended, with a badge:
+
+```kotlin
+val config = log.attempt("load config", "path" to path, recover = { e -> Config.defaults() }) {
+    readConfig(path)
+}
+log.attempt("apply bundle") { apply(bundle) }        // no recover: FAILED, and the exception is rethrown
+log.attempt("sync") { span ->                        // code that catches its own exceptions
+    try { push() } catch (e: IOException) { span.recovered(e, "via" to "retry queue"); enqueue() }
+}
+log.attempt("connect", retries = 2, backoff = 200.milliseconds, recover = { offline() }) { dial() }
+```
+
+```
+ WARN [RECOVERED] load config{path=/x} app: close elapsed=3.1ms error="IOException: no such file"
+ERROR [FAILED] apply bundle app: close elapsed=1.2ms error="IllegalStateException: signature expired"
+```
+
+| Outcome | When | Logged at |
+|---|---|---|
+| `OK` | the block returned | the attempt's `level` (default Info), if span events are on |
+| `RECOVERED` | the block threw and `recover` returned, or `span.recovered(e)` was called | `recoveredLevel`, default Warn |
+| `FAILED` | the block threw with no `recover`, or `recover` threw too | `failedLevel`, default Error |
+
+- **The levels are yours to choose:** set the defaults with `recoveredLevel` and `failedLevel` in `install { }` or `update { }`, or pass them to one call. They take an `OutcomeLevel`: Info, Warn or Error. Trace and Debug are left out on purpose, so an everyday filter never hides that something went wrong.
+- **A recovery or failure is always logged** when its level passes the filters, even with `spanEvents = SpanEvents.None` or a span level that is filtered out.
+- **Logging never changes what the code does:** `recover` and retries run the same whether or not anything is shown.
+- **Cancellation is passed on untouched.** A cancelled coroutine neither failed nor recovered, so its attempt has no outcome.
+- The outcome is the record field `outcome`. It is exported over OTLP, so tracemark-server shows the same badge.
+
+### Bound fields and rate limits
+
+```kotlin
+val session = log.withFields("session" to id)          // adds session=… to every record it makes
+session.info("signed in", "user" to 7)                  // signed in user=7 session=a1f3
+
+log.atMostEvery(5.seconds, "queue full")?.warn("queue full", "depth" to n)  // at most once per 5 s
+log.once("legacy-api")?.warn("legacy API used")                            // only the first time
+```
+
+`atMostEvery` and `once` return the logger or null, so `?.` skips the call. When records were skipped, the next one carries `suppressed=N`. Keys are per logger name. Use fixed keys, because each one is remembered; `resetRateLimits()` forgets them, for tests.
+
+### Coroutines
+
+Core spans follow the thread. With `tracemark-coroutines`, a span follows the coroutine instead, across suspensions and thread switches, and child coroutines sit inside it:
+
+```kotlin
+implementation("com.github.T342guy.tracemark:tracemark-coroutines:0.1.0")
+
+log.withSpan("download", "bundle" to 9) {             // suspend form of span { }
+    withContext(Dispatchers.IO) { log.info("on an IO thread") }  // still inside download{bundle=9}
+}
+log.withAttempt("fetch", retries = 2, backoff = 1.seconds, recover = { cached() }) { fetch() }  // suspend attempt
+scope.launch(currentSpanContext()) { … }               // carry a blocking span { } into a new coroutine
+scope.launch(span.asContextElement()) { … }            // or any span
 ```
 
 ## Sending logs to the server (OTLP)
@@ -237,6 +299,7 @@ Tracemark.install(context) {
         endpoint = "http://192.168.1.20:4318"       // or http://127.0.0.1:4318 with adb reverse
         token = "s3cret"
         interval = 2.seconds
+        heartbeat = 5.seconds                       // default; Duration.ZERO turns it off
     }
 }
 ```
@@ -244,15 +307,24 @@ Tracemark.install(context) {
 **How the exporter behaves:**
 - It batches records on a worker thread.
 - It drops records when its queue is full, and never blocks the app. `Tracemark.otlpSink?.dropped` and `?.failedSends` count what was lost.
+- When it has had nothing to send for `heartbeat`, it posts a heartbeat: a logs request with no records, carrying its `dropped` and `failedSends` counts. When it closes, it sends a last one that says goodbye. Any OpenTelemetry collector accepts heartbeats and ignores them. A failed heartbeat loses no data, so it is not counted in `failedSends`.
+- Each exporter sends a random `service.instance.id`, so the server can tell two copies of one app apart (for example two emulators behind `adb reverse`) and refuse the second while the first is connected.
 - Because it sends standard OTLP/HTTP JSON, any OpenTelemetry collector can receive it too, for example Grafana Alloy, or Jaeger behind an OTel collector.
 
 **How the server behaves:**
 - By default it binds to `127.0.0.1`, so only your computer can reach it.
 - `--host 0.0.0.0` lets phones on your network reach it. Use `--token` when you do.
+- **It accepts one app at a time.** While an app is sending or heartbeating, requests from any other app get `409 Conflict`, and the server prints `✖ refused <app> from <address>: <app> is already connected` (once a minute per app, not on every request). The other app gets in as soon as the first one says goodbye (its exporter closes), or is lost after three missed heartbeats. `--service NAME` goes further: it accepts only the app whose `service.name` is `NAME`, and answers others with `403`.
+- It keeps track of the connected app. OTLP/HTTP has no lasting connection, so an app counts as connected while its requests or heartbeats arrive:
+  - It prints a line when an app connects, reconnects or disconnects, when it is lost (silent for three heartbeat intervals, or 15 s for senders that send no heartbeats), and when the app reports dropped records.
+  - In a terminal, the bottom line stays as a footer showing the app with its address, heartbeat count, records, recovered (⚠) and failed (✖) attempts, and when it was last heard from: `● tracemark-demo 192.168.1.5 ♥42 · 1.2k rec ⚠2 ✖1 · 2s ago`. An app that left or was lost stays listed, dimmed, for a minute. `--status never` turns the footer off; when output is piped there is no footer.
+  - `GET /status` returns the same as JSON, and needs the token when one is set.
 - Other options:
   - `--save out.jsonl` keeps everything it receives.
   - `--format compact|pretty|json` changes how lines are printed.
   - `--level warn` hides records below that level.
+  - `--filter "info,net=warn,core.Bundle=trace,[connect]=debug"` sets levels per nickname and per span, in the same syntax as `TRACEMARK_LOG`, so the server can filter exactly like the app.
+  - `tracemark-server view out.jsonl` prints a file saved with `--save` (or written by an app's JSON file sink) in color, with the same `--format`, `--level` and `--filter` options.
   - `--help` lists everything.
 
 **Reaching the server from a phone on USB without the network:** run `adb reverse tcp:4318 tcp:4318` and use `http://127.0.0.1:4318` as the endpoint.
@@ -266,6 +338,7 @@ The app needs the `INTERNET` permission. It also needs to allow cleartext HTTP t
 | `info!(id = 42, "verified")` | `log.info("verified", "id" to 42)` |
 | `target: "core::bundle"` | nickname `core.BundleVerifier` |
 | `#[instrument]`, `span.in_scope` | `log.span("name", fields) { }` |
+| `Instrument` for futures | `log.withSpan("name") { }` in `tracemark-coroutines` |
 | `Span::current()`, `span.record()` | `Span.current()`, `span.record()` |
 | `EnvFilter` / `RUST_LOG` | `rules { }`, `TRACEMARK_LOG` |
 | `LevelFilter::OFF`, `-v`/`-q` | `Level.Off`, `verbosity()` |
@@ -316,7 +389,7 @@ These have not been tested. They are listed here rather than claimed to work.
   - The shared tests also run against the Android build, but on the build machine with stub Android classes. Logcat output, files in `Android/data/…/Documents`, and `DumpTarget.PublicDocuments` through MediaStore compile against SDK 37 but have not run on a device.
   - Whether `Android/data` can be seen over USB differs between phones.
 - **A phone sending to the server over Wi-Fi.** The exporter and server are tested together on one machine only.
-- **Spans and coroutines:** spans follow the thread, not coroutines, so a coroutine that resumes on another thread loses its span. A `tracemark-coroutines` module could carry spans across, as tracing's `Instrument` does.
+- **`tracemark-coroutines` on Android:** its tests run on the JVM only. The Android variant compiles but has not run on a device.
 - **An SLF4J bridge**, for libraries that log through SLF4J, does not exist yet.
 
 ## License

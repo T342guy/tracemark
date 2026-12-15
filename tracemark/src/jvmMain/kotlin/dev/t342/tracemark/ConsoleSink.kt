@@ -31,10 +31,11 @@ object Terminal {
         if (!System.getenv("NO_COLOR").isNullOrEmpty()) return false
         if (!System.getenv("FORCE_COLOR").isNullOrEmpty() || System.getenv("CLICOLOR_FORCE").let { it != null && it != "0" }) return true
         if (System.getenv("TERM") == "dumb") return false
-        return isTerminal()
+        return isInteractive()
     }
 
-    private fun isTerminal(): Boolean {
+    /** True when standard output is an interactive terminal, not a pipe or a file. */
+    fun isInteractive(): Boolean {
         val console = System.console() ?: return false
         // From Java 22, System.console() is non-null even when redirected; isTerminal() tells the truth.
         return try {

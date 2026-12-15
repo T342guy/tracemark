@@ -6,6 +6,7 @@ import dev.t342.tracemark.Field
 import dev.t342.tracemark.Json
 import dev.t342.tracemark.Level
 import dev.t342.tracemark.MetricSnapshot
+import dev.t342.tracemark.Outcome
 import dev.t342.tracemark.Record
 import dev.t342.tracemark.SpanData
 import dev.t342.tracemark.Tracemark
@@ -21,9 +22,10 @@ object OtlpJson {
         Level.Error, Level.Off -> 17
     }
 
-    fun logs(service: String, records: List<Record>): String = buildString {
+    /** [instanceId] tells apart two running copies of one app; it becomes `service.instance.id`. */
+    fun logs(service: String, records: List<Record>, instanceId: String? = null): String = buildString {
         append("{\"resourceLogs\":[{")
-        resource(service)
+        resource(service, instanceId)
         append(",\"scopeLogs\":[")
         records.groupBy { it.nickname }.entries.forEachIndexed { i, (nickname, group) ->
             if (i > 0) append(',')
@@ -44,7 +46,8 @@ object OtlpJson {
         append(",\"severityText\":"); Json.string(this, r.level.label)
         append(",\"body\":{\"stringValue\":"); Json.string(this, r.message); append('}')
         val attributes = buildList {
-            addAll(r.fields)
+            // An attempt's outcome gets a name of its own, so a user field called "outcome" stays plain.
+            r.fields.forEach { add(if (it.second is Outcome) "tracemark.outcome" to it.second.toString() else it) }
             if (r.spans.isNotEmpty()) add("tracemark.spans" to r.spans.joinToString(":"))
             if (r.name != r.nickname) add("tracemark.name" to r.name)
             add("thread.name" to r.thread)
@@ -61,9 +64,9 @@ object OtlpJson {
         append('}')
     }
 
-    fun traces(service: String, spans: List<SpanData>): String = buildString {
+    fun traces(service: String, spans: List<SpanData>, instanceId: String? = null): String = buildString {
         append("{\"resourceSpans\":[{")
-        resource(service)
+        resource(service, instanceId)
         append(",\"scopeSpans\":[")
         spans.groupBy { it.loggerName }.entries.forEachIndexed { i, (nickname, group) ->
             if (i > 0) append(',')
@@ -76,7 +79,8 @@ object OtlpJson {
                 append(",\"name\":"); Json.string(this, s.name)
                 append(",\"kind\":1,\"startTimeUnixNano\":\"").append(start)
                 append("\",\"endTimeUnixNano\":\"").append(start + s.durationNanos).append('"')
-                append(",\"attributes\":"); attributes(s.fields + ("tracemark.level" to s.level.label))
+                val extra = listOfNotNull("tracemark.level" to s.level.label, s.outcome?.let { "tracemark.outcome" to it.toString() })
+                append(",\"attributes\":"); attributes(s.fields + extra)
                 val error = s.error
                 if (error != null) {
                     append(",\"status\":{\"code\":2,\"message\":"); Json.string(this, "${error::class.simpleName}: ${error.message}"); append('}')
@@ -88,10 +92,10 @@ object OtlpJson {
         append("]}]}")
     }
 
-    fun metrics(service: String, metrics: List<MetricSnapshot>, nowMillis: Long): String = buildString {
+    fun metrics(service: String, metrics: List<MetricSnapshot>, nowMillis: Long, instanceId: String? = null): String = buildString {
         val now = (nowMillis * 1_000_000).toString()
         append("{\"resourceMetrics\":[{")
-        resource(service)
+        resource(service, instanceId)
         append(",\"scopeMetrics\":[{"); scope("tracemark"); append(",\"metrics\":[")
         metrics.forEachIndexed { i, m ->
             if (i > 0) append(',')
@@ -119,11 +123,33 @@ object OtlpJson {
         append("]}]}]}")
     }
 
+    /**
+     * A heartbeat: a logs request with no records, so any OTLP collector accepts and ignores it.
+     * Its resource says the app is alive, how often to expect the next beat, and what the exporter
+     * has lost so far. [goodbye] marks the last beat, sent when the exporter closes.
+     */
+    fun heartbeat(service: String, instanceId: String?, intervalMillis: Long, dropped: Long, failedSends: Long, goodbye: Boolean = false): String = buildString {
+        append("{\"resourceLogs\":[{")
+        resource(
+            service,
+            instanceId,
+            buildList {
+                add("tracemark.heartbeat" to true)
+                add("tracemark.heartbeat.interval_ms" to intervalMillis)
+                add("tracemark.dropped" to dropped)
+                add("tracemark.failed_sends" to failedSends)
+                if (goodbye) add("tracemark.goodbye" to true)
+            },
+        )
+        append(",\"scopeLogs\":[]}]}")
+    }
+
     private fun number(v: Double): String = if (v.isFinite()) v.toString() else "0"
 
-    private fun StringBuilder.resource(service: String) {
+    private fun StringBuilder.resource(service: String, instanceId: String?, extra: List<Field> = emptyList()) {
         append("\"resource\":{\"attributes\":")
-        attributes(listOf("service.name" to service, "telemetry.sdk.name" to "tracemark", "telemetry.sdk.version" to Tracemark.VERSION))
+        val base = listOf("service.name" to service, "telemetry.sdk.name" to "tracemark", "telemetry.sdk.version" to Tracemark.VERSION)
+        attributes(base + listOfNotNull(instanceId?.let { "service.instance.id" to it }) + extra)
         append('}')
     }
 

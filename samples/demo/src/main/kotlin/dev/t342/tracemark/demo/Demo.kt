@@ -1,4 +1,5 @@
-// A tour of Tracemark: every level, fields, spans, rules, formats, metrics and a dump.
+// A tour of Tracemark: every level, fields, spans, attempts, rules, formats, metrics,
+// coroutines and a dump.
 // Run: ./gradlew :samples:demo:run            (FORCE_COLOR=1 for colors through Gradle)
 //      ./gradlew :samples:demo:run --args="--otlp http://127.0.0.1:4318"   (with tracemark-server running)
 package dev.t342.tracemark.demo
@@ -8,11 +9,19 @@ import dev.t342.tracemark.Format
 import dev.t342.tracemark.Level
 import dev.t342.tracemark.Metrics
 import dev.t342.tracemark.Nicknames
+import dev.t342.tracemark.OutcomeLevel
 import dev.t342.tracemark.Preset
 import dev.t342.tracemark.Tracemark
+import dev.t342.tracemark.atMostEvery
+import dev.t342.tracemark.attempt
+import dev.t342.tracemark.coroutines.withSpan
 import dev.t342.tracemark.dump
 import dev.t342.tracemark.logger
 import dev.t342.tracemark.otlp.otlp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.seconds
 
 /** Stands in for a class in an app, to show names derived from classes. */
 class BundleVerifier {
@@ -69,6 +78,32 @@ fun main(args: Array<String>) {
         error("partner key expired")
     } catch (e: IllegalStateException) {
         log.error("could not apply bundle", "id" to 4, cause = e)
+    }
+
+    section("Attempts: recover or fail, with a badge on the close line")
+    val config = log.attempt("load config", "path" to "settings.toml", recover = { "defaults" }) {
+        error("no such file")
+    }
+    log.info("using config", "from" to config)
+    runCatching { log.attempt<Unit>("apply bundle", "id" to 4) { error("signature expired") } }
+    log.attempt("sync", recoveredLevel = OutcomeLevel.Info) { span ->
+        try {
+            error("offline")
+        } catch (e: IllegalStateException) {
+            span.recovered(e, "via" to "retry queue")
+        }
+    }
+
+    section("Bound fields and rate limits")
+    val session = log.withFields("session" to "a1f3")
+    session.info("signed in", "user" to 7)
+    repeat(1_000) { session.atMostEvery(1.seconds, "busy")?.warn("queue busy", "depth" to it) }
+
+    section("Coroutines: the span follows the coroutine onto another thread")
+    runBlocking {
+        net.withSpan("download", "bundle" to 9) {
+            withContext(Dispatchers.IO) { net.info("on an IO thread", "thread" to Thread.currentThread().name) }
+        }
     }
 
     section("Changing settings while running: Compact format, short nicknames, Info level")

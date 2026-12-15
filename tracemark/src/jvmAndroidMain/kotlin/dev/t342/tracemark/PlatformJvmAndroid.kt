@@ -25,6 +25,10 @@ internal actual fun callerLocation(): String? {
 
 internal actual fun platformAsync(sink: Sink, capacity: Int): Sink = AsyncSink(sink, capacity)
 
+internal actual fun pauseMillis(millis: Long) {
+    if (millis > 0) Thread.sleep(millis)
+}
+
 internal actual fun startTicker(intervalMillis: Long, action: () -> Unit): () -> Unit {
     val thread = Thread({
         try {

@@ -25,4 +25,5 @@ application {
 dependencies {
     implementation(project(":tracemark"))
     implementation(project(":tracemark-otlp"))
+    implementation(project(":tracemark-coroutines"))
 }
