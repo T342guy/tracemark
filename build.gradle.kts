@@ -13,5 +13,5 @@ val onJitPack = System.getenv("JITPACK") == "true"
 
 allprojects {
     group = if (onJitPack) "${System.getenv("GROUP")}.${System.getenv("ARTIFACT")}" else "dev.t342.tracemark"
-    version = if (onJitPack) System.getenv("VERSION") else "0.1.0"
+    version = if (onJitPack) System.getenv("VERSION") else "0.2.0"
 }
