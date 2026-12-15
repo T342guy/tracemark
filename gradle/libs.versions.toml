@@ -4,6 +4,11 @@ kotlin = "2.4.21"
 agp = "9.5.1"
 android-compileSdk = "37"
 android-minSdk = "29"
+# Only tracemark-coroutines uses it; the core library depends on nothing but the stdlib.
+kotlinx-coroutines = "1.11.0"
+
+[libraries]
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
