@@ -5,7 +5,13 @@ plugins {
     alias(libs.plugins.android.kmp.library) apply false
 }
 
+// JitPack serves multi-module builds as com.github.<user>.<repo>:<module>:<tag>. Publishing
+// under that group there keeps Gradle's module metadata (which names each platform
+// artifact by its coordinates) pointing at artifacts JitPack actually serves.
+// JitPack sets JITPACK, GROUP (com.github.<user>), ARTIFACT (<repo>) and VERSION (<tag>).
+val onJitPack = System.getenv("JITPACK") == "true"
+
 allprojects {
-    group = "dev.t342.tracemark"
-    version = "0.1.0"
+    group = if (onJitPack) "${System.getenv("GROUP")}.${System.getenv("ARTIFACT")}" else "dev.t342.tracemark"
+    version = if (onJitPack) System.getenv("VERSION") else "0.1.0"
 }

@@ -28,10 +28,22 @@ To see it yourself, run `FORCE_COLOR=1 ./gradlew :samples:demo:run`.
 
 ## Quick start
 
+Tracemark is published through [JitPack](https://jitpack.io/#T342guy/tracemark). Add the repository, limited to Tracemark's group so nothing else is fetched from it:
+
 ```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        maven("https://jitpack.io") { content { includeGroup("com.github.T342guy.tracemark") } }
+    }
+}
+
 // build.gradle.kts
-dependencies { implementation("dev.t342.tracemark:tracemark:0.1.0") }
+dependencies { implementation("com.github.T342guy.tracemark:tracemark:0.1.0") }
 ```
+
+The same dependency works in a JVM module, an Android module and a Kotlin Multiplatform `commonMain`: Gradle picks the right variant. Other artifacts are `tracemark-otlp` and `tracemark-server`. The version is the git tag. JitPack builds a tag the first time someone asks for it, so the first download can take a few minutes. Built locally (`publishToMavenLocal`), the group is `dev.t342.tracemark`.
 
 ```kotlin
 import dev.t342.tracemark.*
@@ -217,7 +229,7 @@ tracemark-server/build/install/tracemark-server/bin/tracemark-server --host 0.0.
 **In the app**, add the exporter:
 
 ```kotlin
-implementation("dev.t342.tracemark:tracemark-otlp:0.1.0")
+implementation("com.github.T342guy.tracemark:tracemark-otlp:0.1.0")
 
 Tracemark.install(context) {
     console()
@@ -268,11 +280,20 @@ The app needs the `INTERNET` permission. It also needs to allow cleartext HTTP t
 
 ## Using it in QuitLock
 
-- **Adding it:** replace `de.peilicke.sascha:log4k` with `dev.t342.tracemark:tracemark:0.1.0`. `android/core` uses the JVM artifact, and `android/app` writes to Logcat.
+- **Adding it:** add the JitPack repository (limited to `com.github.T342guy.tracemark`) and depend on `com.github.T342guy.tracemark:tracemark:0.1.0`. `android/core` gets the JVM artifact, and `android/app` gets the Android one, which writes to Logcat.
 - **Nicknames:** call `rootPackage("org.quitlock")` so names read `core.BundleVerifier`.
 - **No networking in the app:** QuitLock's app must **never** depend on `tracemark-otlp`. Invariant 4 forbids networking code there, and `scripts/check-invariants.sh` enforces it. The core `tracemark` artifact contains no networking code.
 - **No browsing data in logs:** log messages and fields must never include browsing or app-use data. That is also invariant 4.
-- **Getting it until it is on Maven Central:** run `./gradlew publishToMavenLocal` here and add `mavenLocal()` to QuitLock's repositories. Or use a composite build: `includeBuild("../tracemark")` in `android/settings.gradle.kts`.
+- **Trying unreleased changes:** use a composite build, so Gradle builds Tracemark from source in place of the JitPack artifact. Do not commit it, because QuitLock's CI has no sibling folder. In `android/settings.gradle.kts` (the path is relative to `Quitlock/android/`):
+
+  ```kotlin
+  includeBuild("../../tracemark") {
+      // Built locally the group is dev.t342.tracemark, so name the JitPack coordinates explicitly.
+      dependencySubstitution {
+          substitute(module("com.github.T342guy.tracemark:tracemark")).using(project(":tracemark"))
+      }
+  }
+  ```
 
 ## Building
 

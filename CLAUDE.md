@@ -41,3 +41,15 @@ Guidance for AI coding agents working on Tracemark, a tracing-style logging libr
 ```
 
 Android code compiles against SDK 37 but has not run on a device here. Say so rather than claiming it works.
+
+## Releasing
+
+Releases go out through JitPack (`jitpack.yml`). The git tag is the version consumers write.
+
+1. Set `version` in `build.gradle.kts` to the new version, such as `0.2.0`.
+2. Make sure `./gradlew build` passes and CI is green.
+3. Tag that commit with the bare version (`git tag 0.2.0`, no `v`) and push the tag.
+4. Ask JitPack for the tag at https://jitpack.io/#T342guy/tracemark, or let the first consumer's build trigger it, and check its build log.
+
+On JitPack the group is `com.github.T342guy.tracemark`; everywhere else it is `dev.t342.tracemark`. The root `build.gradle.kts` explains why.
+

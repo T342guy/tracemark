@@ -1,0 +1,6 @@
+# JitPack build: https://jitpack.io/#T342guy/tracemark
+# Gradle 9 and AGP 9 need Java 17 or newer. Tests run in GitHub Actions, so they are skipped here.
+jdk:
+  - openjdk17
+install:
+  - ./gradlew publishToMavenLocal -x test -x allTests --stacktrace
