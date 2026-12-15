@@ -43,6 +43,12 @@ class TracemarkSettings internal constructor() {
     /** Log a summary of every metric this often. Null: never. */
     var metricsSummaryEvery: Duration? = null
 
+    /** The level an [attempt] that recovered is logged at, unless the call gives its own. Info, Warn or Error. */
+    var recoveredLevel: OutcomeLevel = OutcomeLevel.Warn
+
+    /** The level an [attempt] that failed is logged at, unless the call gives its own. Info, Warn or Error. */
+    var failedLevel: OutcomeLevel = OutcomeLevel.Error
+
     internal val rootPackages = mutableListOf<String>()
     internal val rules = mutableListOf<Rule>()
     internal val sinks = LinkedHashMap<String, SinkEntry>()
@@ -103,6 +109,8 @@ class TracemarkSettings internal constructor() {
         it.spanEvents = spanEvents
         it.dumpOnCrash = dumpOnCrash
         it.metricsSummaryEvery = metricsSummaryEvery
+        it.recoveredLevel = recoveredLevel
+        it.failedLevel = failedLevel
         it.rootPackages += rootPackages
         it.rules += rules
         it.sinks.putAll(sinks)

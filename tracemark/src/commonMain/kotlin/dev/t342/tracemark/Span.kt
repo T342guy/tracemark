@@ -19,6 +19,8 @@ class Span internal constructor(
     val parent: Span?,
     /** False when filtered out. A disabled span is never current and records nothing. */
     val enabled: Boolean,
+    /** Set for spans made by [attempt]: they always report an outcome. */
+    internal val attempt: AttemptLevels? = null,
 ) : AutoCloseable {
     /** 32 hex characters, shared by a span and all its children. */
     val traceId: String = parent?.traceId ?: randomHex(16)
@@ -33,6 +35,9 @@ class Span internal constructor(
     private val fieldList = fields.toMutableList()
     private var info: SpanInfo? = null
     private var error: Throwable? = null
+    private var recovery: Throwable? = null
+    private var recoveryFields: List<Field> = emptyList()
+    private var cancelled = false
     private val closed = AtomicCell(0)
 
     /** Nanoseconds since the span started. */
@@ -57,22 +62,74 @@ class Span internal constructor(
         lock.withLock { error = cause }
     }
 
-    /** Ends the span: logs `close` with the elapsed time (if span events say so) and makes its parent current again. */
+    /**
+     * Says the work hit [cause] but carried on, for code that catches its own exceptions:
+     * `catch (e: IOException) { span.recovered(e, "via" to "cache"); readCache() }`.
+     * [close] then reports [Outcome.Recovered] with `error=` and [fields].
+     */
+    fun recovered(cause: Throwable, vararg fields: Field): Span {
+        lock.withLock {
+            recovery = cause
+            recoveryFields = fields.asList()
+        }
+        return this
+    }
+
+    /**
+     * How the work ended so far: null for a plain span that neither failed nor recovered,
+     * otherwise Ok, Recovered or Failed. Spans made by [attempt] are never null.
+     */
+    val outcome: Outcome?
+        get() = lock.withLock {
+            when {
+                cancelled -> null
+                error != null && (attempt != null || recovery != null) -> Outcome.Failed
+                recovery != null -> Outcome.Recovered
+                attempt != null && error == null -> Outcome.Ok
+                else -> null
+            }
+        }
+
+    /**
+     * Says the work was cancelled, as a coroutine is: it neither failed nor recovered, so [close]
+     * reports no outcome. [attempt] and tracemark-coroutines call this on cancellation.
+     */
+    fun markCancelled() {
+        lock.withLock { cancelled = true }
+    }
+
+    /**
+     * Ends the span: logs `close` with the elapsed time (if span events say so) and makes its parent
+     * current again. A recovered or failed outcome is logged whatever the span events say.
+     */
     override fun close() {
         if (!enabled || !closed.compareAndSet(0, 1)) return
         val elapsed = elapsedNanos
-        val failure = lock.withLock { error }
+        val outcome = outcome
+        val (failure, recovered, extra) = lock.withLock { Triple(error, recovery, recoveryFields) }
+        val levels = attempt ?: Tracemark.runtime.settings.let { AttemptLevels(it.recoveredLevel, it.failedLevel) }
+        val closeLevel = when {
+            outcome == Outcome.Failed -> levels.failed.level
+            outcome == Outcome.Recovered -> levels.recovered.level
+            failure != null -> Level.Error
+            else -> level
+        }
         val events = Tracemark.runtime.spanEvents
-        if (events != SpanEvents.None && logger != null) {
+        val report = outcome == Outcome.Failed || outcome == Outcome.Recovered || events != SpanEvents.None
+        // An attempt is on when any of its levels is, so its close level must be checked again here.
+        val passes = attempt == null && recovered == null || logger?.isEnabled(closeLevel) == true
+        if (report && passes && logger != null) {
             val fields = buildList {
                 add("elapsed" to Elapsed(elapsed))
-                if (failure != null) add("error" to (failure::class.simpleName + ": " + failure.message))
+                (failure ?: recovered)?.let { add("error" to (it::class.simpleName + ": " + it.message)) }
+                addAll(extra)
+                if (outcome != null) add("outcome" to outcome)
             }
-            logger.emit(if (failure != null) Level.Error else level, "close", fields, null, this)
+            logger.emit(closeLevel, "close", fields, null, this)
         }
         if (current.get() === this) current.set(parent)
         Tracemark.spanClosed(
-            SpanData(name, logger?.name ?: "", level, traceId, spanId, parent?.spanId, startEpochMillis, elapsed, lock.withLock { fieldList.toList() }, failure),
+            SpanData(name, logger?.name ?: "", level, traceId, spanId, parent?.spanId, startEpochMillis, elapsed, lock.withLock { fieldList.toList() }, failure, outcome),
         )
     }
 
@@ -102,6 +159,17 @@ class Span internal constructor(
         /** The innermost open span on this thread, or null. */
         fun current(): Span? = current.get()
 
+        /**
+         * Makes [span] the current span on this thread and returns the one it replaced, so it can be
+         * put back. For integrations such as tracemark-coroutines; application code uses [Logger.span].
+         * A disabled span is ignored and the current one stays.
+         */
+        fun makeCurrent(span: Span?): Span? {
+            val old = current.get()
+            if (span == null || span.enabled) current.set(span)
+            return old
+        }
+
         private fun randomHex(bytes: Int): String {
             val sb = StringBuilder(bytes * 2)
             repeat(bytes) { sb.append((Random.nextInt(256) + 256).toString(16).substring(1)) }
@@ -123,4 +191,6 @@ class SpanData(
     val durationNanos: Long,
     val fields: List<Field>,
     val error: Throwable?,
+    /** Null for a plain span; set for attempts and spans marked [Span.recovered]. */
+    val outcome: Outcome? = null,
 )
