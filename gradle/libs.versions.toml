@@ -1,0 +1,11 @@
+# Versions match QuitLock's Android build so the two can be built together.
+[versions]
+kotlin = "2.4.21"
+agp = "9.5.1"
+android-compileSdk = "37"
+android-minSdk = "29"
+
+[plugins]
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+android-kmp-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
