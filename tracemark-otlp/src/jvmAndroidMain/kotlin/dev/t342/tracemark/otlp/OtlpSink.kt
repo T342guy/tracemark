@@ -17,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -34,6 +35,8 @@ data class OtlpSpec(
     val exportMetrics: Boolean,
     /** `service.name` sent with everything. Null: the app name. */
     val serviceName: String?,
+    /** How long the exporter may stay silent before it sends a heartbeat. Zero: never. */
+    val heartbeat: Duration = 5.seconds,
 ) : SinkSpec {
     override fun create(context: InstallContext): Sink = OtlpSink(this, serviceName ?: context.appName)
 }
@@ -41,6 +44,8 @@ data class OtlpSpec(
 /**
  * Sends to an OTLP/HTTP endpoint. Records wait in a bounded queue; when it is full, new ones are
  * dropped and counted in [dropped]. Failed sends are counted in [failedSends] and not retried.
+ * When there is nothing to send it posts a heartbeat now and then, so a server can tell an idle
+ * app from one that is gone.
  */
 class OtlpSink internal constructor(private val spec: OtlpSpec, private val service: String) : Sink {
     private class Flush(val done: CountDownLatch = CountDownLatch(1))
@@ -48,6 +53,11 @@ class OtlpSink internal constructor(private val spec: OtlpSpec, private val serv
 
     private val queue = ArrayBlockingQueue<Any>(spec.queueCapacity.coerceAtLeast(16))
     private val base = spec.endpoint.trimEnd('/')
+    private val heartbeatMillis = spec.heartbeat.inWholeMilliseconds.coerceAtLeast(0)
+    private val intervalMillis = spec.interval.inWholeMilliseconds.coerceAtLeast(10)
+
+    /** Sent as `service.instance.id`, so two running copies of one app show as two connections. */
+    val instanceId: String = Random.nextBytes(8).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
     /** Records and spans lost because the queue was full. */
     val dropped = AtomicLong()
@@ -57,6 +67,12 @@ class OtlpSink internal constructor(private val spec: OtlpSpec, private val serv
 
     /** Requests the endpoint accepted. */
     val sentBatches = AtomicLong()
+
+    /** Heartbeats the endpoint accepted. A failed heartbeat loses no data, so it is not in [failedSends]. */
+    val heartbeats = AtomicLong()
+
+    // Read and written only by the worker thread.
+    private var lastPost = System.currentTimeMillis()
 
     private val worker = Thread(::run, "tracemark-otlp").apply {
         isDaemon = true
@@ -88,7 +104,6 @@ class OtlpSink internal constructor(private val spec: OtlpSpec, private val serv
         val records = ArrayList<Record>()
         val spans = ArrayList<SpanData>()
         var lastMetrics = System.currentTimeMillis()
-        val intervalMillis = spec.interval.inWholeMilliseconds.coerceAtLeast(10)
         while (true) {
             val deadline = System.currentTimeMillis() + intervalMillis
             var marker: Flush? = null
@@ -115,21 +130,32 @@ class OtlpSink internal constructor(private val spec: OtlpSpec, private val serv
             if (spec.exportMetrics && (now - lastMetrics >= intervalMillis || marker != null || stop)) {
                 lastMetrics = now
                 val snapshot = Metrics.snapshot()
-                if (snapshot.isNotEmpty()) post("/v1/metrics", OtlpJson.metrics(service, snapshot, now))
+                if (snapshot.isNotEmpty()) post("/v1/metrics", OtlpJson.metrics(service, snapshot, now, instanceId))
             }
+            // Any request shows the app is alive, so beat only after a quiet stretch; the last one says goodbye.
+            if (heartbeatMillis > 0 && (stop || System.currentTimeMillis() - lastPost >= heartbeatMillis)) beat(goodbye = stop)
             marker?.done?.countDown()
             if (stop) return
         }
     }
 
+    private fun beat(goodbye: Boolean) {
+        // The worker wakes once per interval, so beats can come no faster than that.
+        val every = maxOf(heartbeatMillis, intervalMillis)
+        val body = OtlpJson.heartbeat(service, instanceId, every, dropped.get(), failedSends.get(), goodbye)
+        if (post("/v1/logs", body, counted = false)) heartbeats.incrementAndGet()
+    }
+
     private fun sendBatch(records: MutableList<Record>, spans: MutableList<SpanData>) {
-        if (records.isNotEmpty()) post("/v1/logs", OtlpJson.logs(service, records))
-        if (spans.isNotEmpty()) post("/v1/traces", OtlpJson.traces(service, spans))
+        if (records.isNotEmpty()) post("/v1/logs", OtlpJson.logs(service, records, instanceId))
+        if (spans.isNotEmpty()) post("/v1/traces", OtlpJson.traces(service, spans, instanceId))
         records.clear()
         spans.clear()
     }
 
-    private fun post(path: String, body: String) {
+    /** True if the endpoint accepted it. [counted] says whether the outcome goes into [sentBatches] and [failedSends]. */
+    private fun post(path: String, body: String, counted: Boolean = true): Boolean {
+        lastPost = System.currentTimeMillis()
         try {
             val connection = URI(base + path).toURL().openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
@@ -142,10 +168,13 @@ class OtlpSink internal constructor(private val spec: OtlpSpec, private val serv
             connection.outputStream.use { it.write(body.encodeToByteArray()) }
             val status = connection.responseCode
             (if (status >= 400) connection.errorStream else connection.inputStream)?.use { it.readBytes() }
-            if (status in 200..299) sentBatches.incrementAndGet() else failedSends.incrementAndGet()
             connection.disconnect()
+            val ok = status in 200..299
+            if (counted) (if (ok) sentBatches else failedSends).incrementAndGet()
+            return ok
         } catch (_: Exception) {
-            failedSends.incrementAndGet()
+            if (counted) failedSends.incrementAndGet()
+            return false
         }
     }
 }
@@ -167,14 +196,21 @@ class OtlpSettings : SinkSettings() {
     var exportMetrics: Boolean = true
     var serviceName: String? = null
 
+    /**
+     * After this long with nothing to send, post an empty heartbeat so tracemark-server can show
+     * the app as connected. Any OTLP collector accepts and ignores it. Zero turns it off.
+     */
+    var heartbeat: Duration = 5.seconds
+
     override fun toSpec(): SinkSpec =
-        OtlpSpec(endpoint, token, headers, interval, maxBatch, queueCapacity, exportLogs, exportSpans, exportMetrics, serviceName)
+        OtlpSpec(endpoint, token, headers, interval, maxBatch, queueCapacity, exportLogs, exportSpans, exportMetrics, serviceName, heartbeat)
 
     override fun loadSpec(spec: SinkSpec) {
         if (spec !is OtlpSpec) return
         endpoint = spec.endpoint; token = spec.token; headers = spec.headers; interval = spec.interval
         maxBatch = spec.maxBatch; queueCapacity = spec.queueCapacity; exportLogs = spec.exportLogs
         exportSpans = spec.exportSpans; exportMetrics = spec.exportMetrics; serviceName = spec.serviceName
+        heartbeat = spec.heartbeat
     }
 }
 
