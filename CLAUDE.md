@@ -10,12 +10,13 @@ Guidance for AI coding agents working on Tracemark, a tracing-style logging libr
 | `tracemark/src/jvmAndroidMain` | Shared by JVM and Android: actuals, file sink, rotation, dumps, crash handler, async sink |
 | `tracemark/src/jvmMain`, `androidMain` | Terminal console and folders (JVM); Logcat, MediaStore and `install(context)` (Android) |
 | `tracemark-otlp` | OTLP/HTTP JSON exporter. The only module with client networking code |
-| `tracemark-server` | JVM CLI: OTLP collector that prints with `TextFormatter` |
+| `tracemark-coroutines` | Spans that follow coroutines (`withSpan`, `withAttempt`). The only module that depends on kotlinx.coroutines |
+| `tracemark-server` | JVM CLI: OTLP collector that prints with `TextFormatter`, one app at a time; `view` replays saved files |
 | `samples/demo` | Runnable tour; keep it working when the API changes |
 
 ## Rules
 
-- **Lightweight:** add no runtime dependencies beyond the Kotlin stdlib. JSON and HTTP are hand-written on purpose.
+- **Lightweight:** add no runtime dependencies beyond the Kotlin stdlib. JSON and HTTP are hand-written on purpose. The one exception is `tracemark-coroutines`, which exists to hold kotlinx.coroutines so the rest never needs it.
 - **Logging must never break the app:**
   - Sinks catch their own errors, and failures are counted, not thrown.
   - Queues drop records rather than block.
